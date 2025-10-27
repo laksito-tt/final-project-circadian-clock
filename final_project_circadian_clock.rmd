@@ -1,0 +1,504 @@
+---
+title: "Final Project – Circadian Clock"
+author: "Alba Rodríguez Iglesias; Tanausú González Rodríguez; Yuanyuan Xu"
+date: "2025-10-20"
+---
+Final Project - Circadian Clock Entrainment
+
+Synthetic and Systems Biology
+
+Members:
+  Alba Rodríguez Iglesias
+  Tanausú González Rodríguez
+  Yuanyuan Xu
+
+# 1. Setup and Required Packages
+```{r}
+# Remember to set the working directory, important to download the files from the script
+
+# Complete list of packages required for the Circadian Clock project
+packages <- c("tidyverse","dplyr","ggplot2","tidyr","igraph","gridExtra")
+
+# Install missing packages and load all of them
+for (p in packages) {
+  if (!require(p, character.only = TRUE)) {
+    install.packages(p)
+    library(p, character.only = TRUE)
+  } else {
+    library(p, character.only = TRUE)
+  }
+}
+
+# Confirmation message
+cat("Packages successfully loaded:\n")
+print(packages)
+```
+
+# 2. Import Gene Expression Data
+```{r}
+microarray <- "https://raw.githubusercontent.com/laksito-tt/Circadian_Clock_Entrainment/refs/heads/main/microarray_gene_expression.tsv"
+# We created a github with the files, this way we can easily import them from whichever computer (increase reproductibility)
+
+microarray_gene_expression <- read.table(microarray, header = TRUE, sep = "\t")
+head(microarray_gene_expression, n = 5)
+cat("Number of genes in microarray_gene_expression:",nrow(microarray_gene_expression))
+```
+```{r}
+timepoints <- "https://raw.githubusercontent.com/laksito-tt/Circadian_Clock_Entrainment/refs/heads/main/DEG_btw_timepoints.txt"
+DEG <- read.table(timepoints, header = FALSE, sep = "\t")    # Header = FALSE,  there is no header, this way, it starts from the first row
+# Store the gene identifiers (column 1) as a vector
+DEG_btw_timepoints <- DEG[[1]]
+cat("Number of genes in DEG_btw_timepoints:", length(DEG_btw_timepoints))
+```
+
+# 3. Filter genes differentially expressed between time points listed in DEG_btw_timepoints.txt.
+```{r}
+# Create a new df instead of overwriting the original one, filter the microarray dataset to retain only genes listed as DEG.
+df_gene_DEG_filtered <- microarray_gene_expression[rownames(microarray_gene_expression) %in% DEG_btw_timepoints, ]
+
+# Check that all filtered genes are present in the DEG list.
+if (all(rownames(df_gene_DEG_filtered) %in% DEG_btw_timepoints)) {
+  cat("All filtered rows are in the DEG list.\n")
+} else {
+  cat("Some rows in the filtered data frame are NOT in the DEG list.\n")
+}
+
+head(df_gene_DEG_filtered, n = 10)
+```
+
+
+Compute correlation between genes
+```{r}
+df_for_correlation <- t(df_gene_DEG_filtered)     #Transpose the matrix, so rows are columns, important for the correlation
+# Check dimensions to confirm correct orientation (rows: timepoints, columns: genes).
+dim(df_for_correlation)
+#head(as.data.frame(df_for_correlation))
+
+correlation_matrix <- cor(df_for_correlation)
+head(as.data.frame(correlation_matrix), 5)
+```
+
+```{r}
+#The following code will be use to represent some of the correlation matrix rows in our discussion pdf
+# Extract a 10x10 submatrix of the correlation matrix for easy visualization and reporting in the discussion.
+sub_correlation_matrix_for_pdf <- correlation_matrix[1:10, 1:10]
+# Convert submatrix to data frame for pretty table output.
+sub_df_cor_matrix_for_pdf <- as.data.frame(sub_correlation_matrix_for_pdf)
+
+
+#(Optional) Save this preview as an image to include in the discussion
+#png("matriz_10x10.png", width = 800, height = 400)
+#gridExtra::grid.table(sub_df_cor_matrix_for_pdf)
+#dev.off()
+
+```
+
+# 4. Create a free-scale network (Ensure you have more than 10,000 connections between nodes to have high connectivity.)
+```{r}
+# Define a sequence of correlation thresholds for network construction (0.50 to 0.99, step 0.01).
+thresholds <- seq(from=0.50,to=0.99,by=0.01)
+# Prepare vectors to store mean connectivity and scale-free fit for each threshold.
+mean_connectivities <- vector(length=length(thresholds))
+scale_free_R2 <- vector(length=length(thresholds))
+
+# See if it is directed or undirected network, check if correlation matrix is symmetric
+if (all((correlation_matrix)==t(correlation_matrix)) == TRUE) {
+  print("It is an undirected network")
+  } else {
+    print("It is a directed network")
+  }
+```
+```{r}
+set.seed(123)  # Set random seed for reproducibility
+
+# Define a function to build networks for multiple thresholds and calculate connectivity/scale-free metrics.
+compute_network_stats <- function(correlation_matrix, thresholds, mean_connectivities, scale_free_R2) {
+
+  # Loop through thresholds
+  for (i in 1:length(thresholds)) {
+
+    adjacency <- (correlation_matrix > thresholds[i] & correlation_matrix < 1)
+
+    threshold_network <- graph_from_adjacency_matrix(adjacency, mode = "undirected")
+
+    node_degrees <- degree(threshold_network)
+    mean_connectivities[i] <- mean(node_degrees)
+
+    degree_frequencies <- table(node_degrees)
+    scale_free_R2[i] <- NA
+
+    # only compute R² if there are enough data points
+    if (length(degree_frequencies) > 2 && sum(degree_frequencies[-1]) > 0) {
+      x_vals <- log10(as.numeric(names(degree_frequencies[-1])))
+      y_vals <- log10(as.numeric(degree_frequencies[-1]))
+
+      if (all(is.finite(x_vals)) && all(is.finite(y_vals))) {
+        lm_r <- lm(y_vals ~ x_vals)
+        s_lm <- summary(lm_r)
+        scale_free_R2[i] <- s_lm[["adj.r.squared"]]
+      }
+    }
+  }
+
+  # Return the updated vectors
+  return(list(mean_connectivities = mean_connectivities,
+              scale_free_R2 = scale_free_R2))
+}
+```
+
+```{r}
+# Call function to calculate metrics for all defined thresholds.
+results_v1 <- compute_network_stats(correlation_matrix, thresholds, mean_connectivities, scale_free_R2)   # Calling the function
+mean_connectivities_v1 <- results_v1$mean_connectivities  # The mean connectivities correspond to the first list in the results of the function
+scale_free_R2_v1 <- results_v1$scale_free_R2    # The R2 is the second list in the results
+```
+
+```{r}
+# Create and display a plot of Mean Connectivity vs. Correlation Threshold.
+mean_connectivity_plot <- ggplot(
+    data.frame(thresholds, mean_connectivities_v1),
+    aes(x = thresholds, y = mean_connectivities_v1)) +
+    geom_line(color = "red") +
+    geom_point() +
+    labs(
+      title = "Mean Connectivity vs Correlation Threshold",
+      x = "Correlation Threshold",
+      y = "Mean Connectivity") +
+    theme_minimal()
+mean_connectivity_plot
+# Optional:
+# ggsave("mean_connectivity.png", mean_connectivity_plot, width=8, height=6, dpi=120)
+
+# Create and display a plot of Scale-Free Model Fit against Threshold
+scale_free_R2_plot <- ggplot(
+    data.frame(thresholds, scale_free_R2_v1),
+    aes(x = thresholds, y = scale_free_R2_v1)) +
+    geom_line(color = "blue") +
+    geom_point() +
+    labs(
+      title = "Scale-Free Model Fit (R²)",
+      x = "Correlation Threshold",
+      y = "Scale-Free Model Fit (R²)") +
+    coord_cartesian(xlim = c(0.70, 0.99)) +
+    theme_minimal()
+    
+scale_free_R2_plot
+# Optional:
+# ggsave("scale_free_R2.png", scale_free_R2_plot, width=8, height=6, dpi=120)
+```
+```{r}
+# Assign names for reference and print numeric summaries.
+names(mean_connectivities_v1) <- thresholds
+names(scale_free_R2_v1) <- thresholds
+
+cat("Scale_free_R2: \n")
+print(scale_free_R2_v1)
+
+cat("\n  \n Mean connectivities: \n")
+print(mean_connectivities_v1)
+```
+
+TOP 5 Scale-Free Network Thresholds:
+Threshold     R² value    Connectivity mean value
+    0.99        0.97             0.01
+    0.97        0.93             0.74
+    0.96        0.92             2.10
+    0.95        0.89             4.60
+    0.94        0.85             8.22
+
+# 5. Scale-Free Network Final Construction and Hub Identification
+```{r}
+# First chosen threshold (looking manually at the mean_connectivities and scale_free_R2):
+threshold <- 0.94
+```
+```{r}
+adjacency_matrix <- (correlation_matrix > threshold) & (correlation_matrix < 1)
+# Preview the adjacency matrix
+head(adjacency_matrix[,1:28])
+
+# Build final gene co-expression network.
+gene_coexpression_network <- igraph::graph_from_adjacency_matrix(adjacency_matrix, mode="undirected")
+print(gene_coexpression_network)
+```
+
+Number of edges
+```{r}
+# Calculate and print the number of edges (gene-gene interactions) in the network.
+num_edges<-ecount(gene_coexpression_network)
+print(num_edges)
+```
+
+We need 10000 edges. Using 0.94 as a threshold we obtain 9035. In order to do that, we will choose a threshold that has a bigger mean of connectivities.
+We will look now between 0.92 - 0.95 in steps of 0.001 fo find a better threshold.
+
+```{r}
+# Refine the threshold (search between 0.92 and 0.95 in smaller steps).
+thresholds_new <- seq(0.92, 0.95, by = 0.001)
+mean_connectivities_v2 <- vector(length=length(thresholds_new))
+scale_free_R2_v2 <- vector(length=length(thresholds_new))
+
+# Repeat connectivity/scale-free calculations
+results_v2 <- compute_network_stats(correlation_matrix, thresholds_new, mean_connectivities_v2, scale_free_R2_v2)
+mean_connectivities_v2 <- results_v2$mean_connectivities   # We obtain again the mean connectivities and R2 calling the functions
+scale_free_R2_v2 <- results_v2$scale_free_R2
+
+# Tables for the discussion
+mean_connectivity_v2_plot <- ggplot(
+  data.frame(thresholds_new, mean_connectivities_v2),
+  aes(x = thresholds_new, y = mean_connectivities_v2)) +
+  geom_line(color = "red", size = 1.2) +
+  geom_point(color = "red", size = 2) +
+  labs(
+    title = "Mean Connectivity vs Correlation Threshold (v2)",
+    x = "Correlation Threshold",
+    y = "Mean Connectivity") +
+  theme_minimal()
+
+mean_connectivity_v2_plot
+# Optional:
+# ggsave("mean_connectivity_v2.png", mean_connectivity_v2_plot, width = 8, height = 6, dpi = 120)
+
+scale_free_R2_v2_plot <- ggplot(
+  data.frame(thresholds_new, scale_free_R2_v2),
+  aes(x = thresholds_new, y = scale_free_R2_v2)) +
+  geom_line(color = "blue", size = 1.2) +
+  geom_point(color = "blue", size = 2) +
+  labs(
+    title = "Scale-Free Model Fit (R²) vs Correlation Threshold (v2)",
+    x = "Correlation Threshold",
+    y = "Scale-Free Model Fit (R²)"  ) +
+  coord_cartesian(xlim = c(0.92, 0.95)) +
+  theme_minimal()
+
+scale_free_R2_v2_plot
+# Optional:
+# ggsave("scale_free_R2_v2.png", scale_free_R2_v2_plot, width = 8, height = 6, dpi = 120)
+```
+
+```{r}
+names(mean_connectivities_v2) <- thresholds_new
+names(scale_free_R2_v2) <- thresholds_new
+
+cat("Scale_free_R2: \n")
+print(scale_free_R2_v2)
+
+cat("\n  \n Mean connectivities: \n")
+print(mean_connectivities_v2)
+```
+
+
+```{r}
+threshold_v2 <-0.935     # We chose this as the new threshold
+
+adjacency_matrix_v2 <- (correlation_matrix > threshold_v2) & (correlation_matrix < 1)
+head(adjacency_matrix_v2[,1:28])
+
+gene_coexpression_network_v2 <- igraph::graph_from_adjacency_matrix(adjacency_matrix_v2, mode="undirected")
+print(gene_coexpression_network_v2)
+
+# Count the final number of nodes and edges
+num_nodes <- vcount(gene_coexpression_network_v2)
+num_edges_v2<-ecount(gene_coexpression_network_v2)
+cat("\n \n Now the number of edges is", num_edges_v2, "for our", num_nodes, "nodes \n" )
+```
+
+Save the file for Cytoscape's Visualisation
+```{r}
+# Save the final gene coexpression network as a GML file for use in Cytoscape.
+write_graph(gene_coexpression_network_v2,file="Final_Project_Coexpression_Network.gml",format="gml")
+```
+
+Compute a network topology analysis (Does it fit a free-scale and small-world network? )
+```{r}
+network_degrees_distribution <- degree_distribution(gene_coexpression_network_v2)
+
+# Fit a power-law model to assess scale-free topology.
+fit_scale_free <- fit_power_law(network_degrees_distribution)
+# Display fit summary
+print(fit_scale_free)
+# https://doi.org/10.1016/j.physa.2011.06.031 -> Scale-free networks usually have exponents 2 < α < 3, but lower α (e.g., near 1.8–2.0) can also indicate scale-free network.
+```
+
+```{r}
+# Calculate and print node degrees (number of connections per gene), quick visualisation
+network_degrees <- degree(gene_coexpression_network_v2)
+print(head(network_degrees, 15))
+```
+
+```{r}
+# Plot histogram of degree distribution to visually confirm scale-free topology.
+degree_histogram <- hist(network_degrees,freq=FALSE,col="black",xlab="Node degree", ylab="Probability",main="Degree distribution", ylim = c(0, 0.12), xlim = c(0, 100))
+# Each bar represents how common a given degree value is among all genes
+# Scale-free networks typically show many nodes with low degree and a few with very high degree (long tail in the histogram)
+```
+
+```{r}
+# Node degree
+degree_frequencies <- table(network_degrees) #Frequency
+degree_frequencies_no_0<- degree_frequencies[-1] #Filter degree >0 for using log10
+log_10_degrees_frequencies<-log10(degree_frequencies_no_0)
+log10_node_degrees<-log10(as.numeric(names(degree_frequencies_no_0)))
+
+# Log-log linear regression for scale-free fit
+lm_r<-lm(log_10_degrees_frequencies ~log10_node_degrees)
+summary(lm_r) #pvalue <0.05 -> free-scale network
+```
+
+The log-log regression of degree frequency vs. degree (strong negative slope, p-value < 0.05, and R2~0.86) and the power-law exponent (α ≈ 1.88) indicate that the gene coexpression network follows a power-law degree distribution. This suggests a scale-free topology characterized by many low-degree genes and a few highly connected hub genes. As also seen in the degree distribution histogram.
+
+```{r}
+# Hubs identification
+network_hub_scores <- hub.score(gene_coexpression_network_v2)
+hub_score_attributes <- network_hub_scores[["vector"]]
+
+# Create a DataFrame with name and values
+hub_score_table <- data.frame(
+  name = names(hub_score_attributes),
+  expression = hub_score_attributes
+)
+# Save hub scores for Cytoscape or further analysis.
+write.table(hub_score_table, file = "hub_scores.txt", quote = FALSE, row.names = FALSE, sep = " ")
+  # hub_scores.txt has a header with name and expression, for later importing it in Cytoscape
+
+hs <- hub.score(gene_coexpression_network_v2)$vector  
+# Show the 3 most important hubs
+top3 <- head(sort(hs, decreasing = TRUE), 3)          
+cat(paste(names(top3), top3, sep = "\t"), sep = "\n")
+```
+
+254496_at -> AT4G20070
+258350_at -> AT3G17510
+261089_at -> AT1G07570
+
+
+
+#Part 2:
+
+Parameters
+```{r}
+alpha <- 5     # α = 5 → basal production rate
+beta  <- 3     # β = 3 → light-dependent activation
+K     <- 1     # K = 1 → repression constant
+n     <- 2     # n = 2 → Hill coefficient (cooperativity)
+delta <- 1     # δ = 1 → degradation rate
+
+dt   <- 0.01   # time step (hours)
+tmax <- 200    # total simulation time (hours)
+
+times <- seq(0, tmax, by = dt)   # vector of time points
+N <- length(times)    # total steps
+
+# Initial conditions
+A <- numeric(N)
+A[1] <- 1
+B <- numeric(N)
+B[1] <- 0
+C <- numeric(N)
+C[1] <- 0
+
+# Equations
+euler_step <- function(A, B, C, L, dt) {
+  dA <- alpha / (1 + (C / K)^n) + beta * L - delta * A
+  dB <- alpha / (1 + (A / K)^n) - delta * B
+  dC <- alpha / (1 + (B / K)^n) - delta * C
+  c(A + dA*dt, B + dB*dt, C + dC*dt)
+}
+
+# Simulation without light (L=0 for the entire N)
+L1 <- rep(0, N)         # Vector of N elements filled with 0 (without light for the entire time)
+                        # Each element in the vector represent a light value at time[i]
+for (i in 1:(N-1)) {
+  # i is the cuurrent time step index
+  # Stop at N-1, because we calculate i+1, so we end at N (N-1+1)
+  next_state <- euler_step(A[i], B[i], C[i], L1[i], dt)   # We call the function to calculate concentrations at each time step
+                                                          # The output is a vector with the concentrations of each gene
+  A[i+1] <- max(next_state[1], 0)             # The 0 ensures no negative values, if degradation higher than production
+  B[i+1] <- max(next_state[2], 0)             # If the value is negative, it will chose the next_state[], but if negative, it will write 0
+  C[i+1] <- max(next_state[3], 0)
+}
+
+df_sim1 <- data.frame(time = times, A = A, B = B, C = C, L = L1, scenario = "no_light")
+```
+```{r}
+# Simulation 2: photoperiod 16:8
+period <- 24
+light_hours <- 16
+phase <- times %% period   # Compute the time within each 24-hour cycle (restarts at 0 every day)
+L2 <- ifelse(phase < light_hours, 1, 0)   # If we are in light hours (<16) there is light (1), if >16, darkness (0)
+
+for (i in 1:(N-1)) {
+  next_state <- euler_step(A[i], B[i], C[i], L2[i], dt)
+  A[i+1] <- max(next_state[1], 0)
+  B[i+1] <- max(next_state[2], 0)
+  C[i+1] <- max(next_state[3], 0)
+}
+df_sim2 <- data.frame(time = times, A = A, B = B, C = C, L = L2, scenario = "16:8_light")
+```
+
+```{r}
+options(repr.plot.width = 12, repr.plot.height = 8)
+
+# Plot simulation 1: Free repressilator (no light)
+sim1_plot_48h <- ggplot(df_sim1, aes(x = time)) +
+  geom_line(aes(y = A, color = "A")) +
+  geom_line(aes(y = B, color = "B")) +
+  geom_line(aes(y = C, color = "C")) +
+  labs(title = "Simulation 1: Free Repressilator (No light), 48 hours",
+       x = "Time (h)", y = "Expression", color = "Gene") +
+  theme_minimal() +
+  scale_color_manual(values = c("A" = "red", "B" = "green", "C" = "blue")) +
+  coord_cartesian(xlim = c(0, 48))
+
+sim1_plot_48h
+#ggsave("simulation1_no_light_48h.png", sim1_plot_48h, width = 10, height = 6, dpi = 150)
+
+sim1_plot_full <- ggplot(df_sim1, aes(x = time)) +
+  geom_line(aes(y = A, color = "A")) +
+  geom_line(aes(y = B, color = "B")) +
+  geom_line(aes(y = C, color = "C")) +
+  labs(title = "Simulation 1: Free Repressilator (No light)",
+       x = "Time (h)", y = "Expression", color = "Gene") +
+  theme_minimal() +
+  scale_color_manual(values = c("A" = "red", "B" = "green", "C" = "blue"))
+sim1_plot_full
+#ggsave("simulation1_no_light_full.png", sim1_plot_full, width = 10, height = 6, dpi = 150)
+
+
+# Plot simulation 2: Repressilator with 16:8 light
+sim2_plot_48h <- ggplot(df_sim2, aes(x = time)) +
+  geom_line(aes(y = A, color = "A")) +
+  geom_line(aes(y = B, color = "B")) +
+  geom_line(aes(y = C, color = "C")) +
+  geom_line(aes(y = L * max(c(A,B,C))), color = "gold", linewidth = 1, linetype = "dashed") +
+  labs(title = "Simulation 2: Repressilator with 16:8 light, 48 hours", x = "Time (h)", y = "Expression", color = "Gene") +
+  theme_minimal() +
+  scale_color_manual(values = c("A" = "red", "B" = "green", "C" = "blue")) +
+  coord_cartesian(xlim = c(0, 48))
+
+sim2_plot_48h
+#ggsave("simulation2_light_48h.png", sim2_plot_48h, width = 10, height = 6, dpi = 150)
+
+
+sim2_plot_full <- ggplot(df_sim2, aes(x = time)) +
+  geom_line(aes(y = A, color = "A")) +
+  geom_line(aes(y = B, color = "B")) +
+  geom_line(aes(y = C, color = "C")) +
+  geom_line(aes(y = L * max(c(A,B,C))), color = "gold", linewidth = 1, linetype = "dashed") +
+  labs(title = "Simulation 2: Repressilator with 16:8 light", x = "Time (h)", y = "Expression", color = "Gene") +
+  theme_minimal() +
+  scale_color_manual(values = c("A" = "red", "B" = "green", "C" = "blue"))
+
+sim2_plot_full
+#ggsave("simulation2_light_full.png", sim2_plot_full, width = 10, height = 6, dpi = 150)
+```
+
+
+
+
+
+
+
+
+
+
+
